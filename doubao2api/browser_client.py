@@ -149,7 +149,7 @@ class BrowserClient:
         self._device_id: Optional[str] = None
         self._web_id: Optional[str] = None
         self._fp: Optional[str] = None
-        # msToken rotation: updated from x-ms-token response header
+        # msToken: seeded from cookies / captured from x-ms-token response headers
         self._ms_token: str = ""
         # Robustness: failure tracking
         self._consecutive_failures: int = 0
@@ -537,6 +537,7 @@ class BrowserClient:
             try:
                 log.info("尝试启动浏览器: %s (headless=%s) ...", cand_desc, self.headless)
                 self._context, self._page = await _launch_context(extra)
+                self._attach_ms_token_capture()
                 self._browser_name = cand_desc
                 log.info("成功启动浏览器: %s (headless=%s)", cand_desc, self.headless)
                 launched = True
@@ -560,6 +561,7 @@ class BrowserClient:
                 if proc.returncode == 0:
                     log.info("Playwright Chromium 内核安装成功，正在重新启动...")
                     self._context, self._page = await _launch_context({})
+                    self._attach_ms_token_capture()
                     self._browser_name = "Playwright 内置 Chromium (自动安装)"
                     launched = True
                 else:
@@ -1040,16 +1042,58 @@ class BrowserClient:
                 return c["value"]
         return ""
 
+    def _attach_ms_token_capture(self) -> None:
+        """Register a page hook that captures msToken from ``x-ms-token`` headers.
+
+        Doubao returns a fresh msToken on most XHR responses instead of setting
+        a ``msToken`` cookie.  Without a page hook the first signed request goes
+        out without a token and is rejected with ``710022004`` (security
+        verification) in headless environments.
+        """
+        try:
+            if self._page is not None:
+                self._page.on("response", self._on_page_response)
+        except Exception as e:  # noqa: BLE001
+            log.debug("attach msToken capture failed: %s", e)
+
+    def _on_page_response(self, response) -> None:
+        try:
+            token = (response.headers or {}).get("x-ms-token")
+            if token and token != self._ms_token:
+                self._ms_token = token
+                log.debug("msToken updated from response header (%d chars)", len(token))
+        except Exception:  # noqa: BLE001
+            pass
+
     @_serialized_browser_operation
     async def _seed_ms_token(self):
-        """Seed initial msToken from browser cookies."""
+        """Seed msToken from response headers or cookies.
+
+        Order:
+        1. ``x-ms-token`` captured by the page hook (most common);
+        2. ``msToken`` cookie (older web builds);
+        3. one page reload to give the hook a chance to see a response.
+        """
+        if self._ms_token:
+            log.info("Using msToken captured from response headers (%d chars)", len(self._ms_token))
+            return
         cookies = await self._context.cookies("https://www.doubao.com")
         for c in cookies:
             if c["name"] == "msToken":
                 self._ms_token = c["value"]
                 log.info("Seeded msToken from cookies (%d chars)", len(c["value"]))
                 return
-        log.warning("No msToken cookie found - first request may trigger rate limit")
+        # The hook may not have fired yet (page navigated before it was attached).
+        try:
+            await self._page.reload(wait_until="domcontentloaded", timeout=15000)
+        except Exception as e:  # noqa: BLE001
+            log.debug("msToken seed reload failed: %s", e)
+        for _ in range(40):
+            if self._ms_token:
+                log.info("Captured msToken from x-ms-token header (%d chars)", len(self._ms_token))
+                return
+            await asyncio.sleep(0.25)
+        log.warning("No msToken cookie/header found - first request may trigger rate limit")
 
     @_serialized_browser_operation
     async def _sign_url(self, base_url: str, params: Dict[str, str]) -> str:
