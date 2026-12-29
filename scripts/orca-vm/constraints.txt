@@ -1,0 +1,2 @@
+# Keep this aligned with the browser image in image/Dockerfile.
+playwright==1.66.1
