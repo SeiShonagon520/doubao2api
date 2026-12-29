@@ -1,0 +1,28 @@
+# Build the local Docker image and sign in once. See scripts/orca-vm/README.md.
+scripts:
+  setup: python scripts/orca-vm/setup.py
+
+environmentRecipes:
+  - id: docker-ssh
+    name: Docker SSH (Claude)
+    create: '"./scripts/orca-vm/workspace.cmd" create'
+    suspend: '"./scripts/orca-vm/workspace.cmd" suspend'
+    resume: '"./scripts/orca-vm/workspace.cmd" resume'
+    destroy: '"./scripts/orca-vm/workspace.cmd" destroy'
+    timeoutSeconds:
+      create: 600
+      suspend: 60
+      resume: 180
+      destroy: 60
+    passEnv:
+      - DOCKER_CONFIG
+      - DOCKER_CONTEXT
+      - GH_CONFIG_DIR
+      - GH_TOKEN
+      - GITHUB_TOKEN
+      - SSH_AUTH_SOCK
+      - ORCA_SSH_IDENTITY
+      - ORCA_GITHUB_FORK
+      - ORCA_DOCKER_REPO
+      - ORCA_DOCKER_REF
+      - ORCA_DOCKER_IMAGE

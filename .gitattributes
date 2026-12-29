@@ -1,0 +1,2 @@
+/scripts/orca-vm/*.cmd text eol=lf
+/scripts/orca-vm/image/*.sh text eol=lf
